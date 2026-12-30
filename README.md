@@ -2,7 +2,7 @@
 
 从加速卡 HBM 里的 500 MB KV Cache 出发，跟踪一次远端 SSD 写入和一次完整回读。逐步切换两个方向，观察谁发起 DMA、谁拉取数据，以及同一段字节如何在不同层拆分。
 
-**[下载独立 HTML](https://github.com/dentalchow/mooncake-nof-explorer/raw/refs/heads/main/index.html)** · 保存后直接用浏览器打开，不需要服务端、依赖包或联网。外部源码链接需要联网。
+**[在线打开交互图解](https://dentalchow.github.io/mooncake-nof-explorer/)** · **[下载独立 HTML](https://github.com/dentalchow/mooncake-nof-explorer/raw/refs/heads/main/index.html)** · 保存后直接用浏览器打开，不需要服务端、依赖包或联网。外部源码链接需要联网。
 
 ![写入阶段，目标节点发起 RDMA READ，KV 数据从计算节点流向存储节点](preview.png)
 
@@ -21,7 +21,7 @@
 
 两项计数相同源于示例中 MTU 恰好等于逻辑块大小。把 MTU 改成 2,048 B 即可观察到差别。另可将 NoF 提交改为 256 KiB，保持前端上限 128 KiB，观察 SPDK 的二次拆分。
 
-**写入**时，大块数据由存储端发起 RDMA READ 拉取。**回读**时，存储端发起 RDMA WRITE 推回。应用先后负责 D2H 和 H2D。未对齐的对象须由上层处理；SSD 逻辑写入量不等于 NAND 物理编程量。数值是条件计算，未使用真实硬件测速。
+**写入**时，大块数据由存储端发起 RDMA READ 拉取。**回读**时，存储端发起 RDMA WRITE 推回。应用先后负责 D2H 和 H2D。未对齐的对象须由上层处理。SSD 逻辑写入量不等于 NAND 物理编程量。数值是条件计算，未使用真实硬件测速。
 
 ## 适用范围
 
