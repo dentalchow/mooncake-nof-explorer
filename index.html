@@ -1,0 +1,592 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="用 500 MB KV Cache 跟踪 Mooncake Store NoF 的写入与读取，逐层计算 PCIe 事务、RDMA 载荷、NVMe 命令和 SSD 逻辑块。">
+<title>500 MB KV Cache 的往返路径 · Mooncake NoF 图解</title>
+<style>
+:root{--ink:#172d39;--sub:#506673;--line:#d6e0e2;--paper:#f5f7f6;--teal:#00796e;--soft:#e0f3ec;--copper:#ad491b;--blue:#3059a3;--accent:var(--teal);--wash:var(--soft);--mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:16px}
+body{margin:0;background:var(--paper);font:16px/1.7 "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
+body.read{--accent:var(--blue);--wash:#e6eefa}
+h1,h2,h3,p,dl,dd,figure{margin:0}
+a{color:var(--teal);text-underline-offset:4px;text-decoration-thickness:1px}
+a:hover{text-decoration:underline}a[target]{white-space:nowrap}h1{text-wrap:balance}h1 em{font-style:normal;white-space:nowrap}.wirebar{display:flex;gap:3px;align-items:stretch;flex-wrap:wrap;margin:10px 0 8px}.wirebar span{padding:6px 9px;background:#e3ebef;border-radius:4px;flex:1;font:600 12px/1.6 var(--mono);text-align:center;white-space:nowrap}.wirebar span.payload{background:#00796e;color:white;flex:4}.wirebar span.xhdr{color:#98421b;background:#f9e5d9}.wirebar b{display:block}#frames{font-size:14px;color:var(--sub)}
+button,select{font:inherit;color:inherit;cursor:pointer;background:white;border:1px solid #cddadc;border-radius:8px;min-height:40px;padding:6px 13px}
+button{font-weight:600}
+button:hover:not(:disabled),select:hover{border-color:var(--accent)}
+button:disabled{opacity:.42;cursor:default}
+:focus-visible{outline:3px solid #dd7820;outline-offset:3px}
+small,.note{font-size:13px;line-height:1.7;color:var(--sub)}
+b,strong{font-weight:650}
+code,.mono{font-family:var(--mono);font-size:.95em;overflow-wrap:anywhere}
+code{background:#eaf0f1;color:#294758;padding:1px 4px;border-radius:4px}
+.inner,main,footer{width:min(1200px,93%);margin:auto}
+header{background:#fff;border-bottom:1px solid var(--line)}
+header .inner,.brand,nav,.row,.modes,.navkeys,.playbar,.chiptitle,.legend{display:flex;align-items:center}
+header .inner{height:68px;justify-content:space-between}
+.brand{gap:11px;letter-spacing:-.45px;color:var(--ink);font-size:19px;font-weight:720;text-decoration:none}
+.brand small{font-weight:500;letter-spacing:1px;padding-left:12px;border-left:1px solid #cad6d9}
+nav{gap:26px;font-size:14px}
+nav a,footer a{text-decoration:none;color:var(--sub)}
+nav a:last-child{font-weight:650;color:var(--ink)}
+.hero{padding:39px 0 24px;display:flex;gap:24px;align-items:center;justify-content:space-between}
+.kicker,.sectionno,.figlabel{font:600 12px/1.6 var(--mono);color:var(--teal);letter-spacing:1.6px}
+h1{font-size:clamp(29px,3.25vw,47px);line-height:1.22;letter-spacing:-1.2px;margin:9px 0 13px;font-weight:740}
+h1 span{color:var(--teal)}
+.hero p{max-width:835px;color:var(--sub);font-size:15px}
+.introdata{display:flex;align-items:center;gap:10px;flex-shrink:0}
+.modes{border:1px solid var(--line);background:#ecf0f1;border-radius:10px;padding:4px;gap:3px;width:max-content}
+.modes button{font-size:14px;min-height:36px;border:0;background:none;color:var(--sub);padding:5px 17px;border-radius:7px}
+.modes button[aria-pressed=true]{background:var(--accent);color:white;box-shadow:0 1px 3px #10212c22}
+#units button[aria-pressed=true],#sample button[aria-pressed=true]{background:white;color:var(--ink);box-shadow:0 1px 4px #162e4233}
+#units button{font:600 15px var(--mono);min-width:62px}
+.panel{background:#fff;border:1px solid var(--line);border-radius:17px;overflow:hidden;box-shadow:0 3px 7px #243c5004,0 13px 35px #243c5005}
+.row,.playbar,.chiptitle{justify-content:space-between;gap:12px;flex-wrap:wrap}
+.panelhead{padding:17px 24px;border-bottom:1px solid var(--line)}
+.panelhead h2{font-size:18px;line-height:1.45}
+.figlabel{color:var(--sub);letter-spacing:1px;margin-right:12px;font-weight:500}
+.legend{gap:16px;flex-wrap:wrap;font-size:13px;color:var(--sub)}
+.legend i{height:0;width:25px;display:inline-block;border-top:3px solid var(--accent);vertical-align:middle;margin-right:7px}
+.legend .rpc{border-top:2px dashed #8797a0}
+.topo{position:relative;background-color:#f8fbfa;background-image:radial-gradient(#c4d5d999 .9px,transparent .95px);background-size:15px 15px;padding:22px 2.6% 17px}
+.zones{display:grid;grid-template-columns:1fr 1fr;gap:10%}
+.zone{border:1px solid #ccdbdc;background:#f2f7f7aa;border-radius:13px;min-width:0}
+.zone .zonehead{display:flex;align-items:center;gap:10px;padding:12px 17px 0;font-size:14px;font-weight:700}
+.zonehead small{font:12px var(--mono)}
+.zid{font:600 12px var(--mono);background:#284254;color:#fff;border-radius:5px;text-align:center;width:22px;line-height:22px}
+.devices{display:grid;grid-template-columns:1fr 1fr 1fr;align-items:center;padding:13px 0 19px}
+.device{position:relative;min-width:0;text-align:center}
+.device svg{width:min(70%,119px);height:auto;display:block;margin:auto;filter:drop-shadow(0 5px 3px #19324220);overflow:visible}
+.device b{font-size:16px;display:block;line-height:1.45;margin-top:5px}
+.device small{display:block;font-size:12px}
+.device.on b{color:var(--accent)}
+.hop{position:absolute;width:42%;left:79%;top:32%;display:flex;justify-content:center;color:#5a737e;z-index:2;height:3px;background:#a1b5ba}
+.hop.net{left:79%;width:108.666%}
+.hop span{font:600 12px var(--mono);white-space:nowrap;position:absolute;bottom:11px}
+.hop:after{content:"";position:absolute;right:-1px;top:-4px;border-left:8px solid currentColor;border-top:5px solid transparent;border-bottom:5px solid transparent}
+.read .hop:after{left:-1px;right:auto;transform:scaleX(-1)}
+.hop.on{background:var(--accent);color:var(--accent)}
+.hop.on:before{content:"";position:absolute;left:0;top:-3px;width:9px;height:9px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px var(--wash);animation:fly 1.7s ease-in-out infinite}
+.read .hop.on:before{animation-direction:reverse}
+@keyframes fly{0%{left:0}100%{left:calc(100% - 8px)}}
+.ctrl{margin:15px auto 0;display:flex;align-items:center;justify-content:center;text-align:center;gap:12px;font-size:13px;line-height:1.5;color:var(--sub)}
+.ctrl .dash{width:8%;border-bottom:2px dashed #93a6ac}
+.ctrl .mon{font:600 12px var(--mono);padding:3px 8px;border:1px dashed #91a6b0;border-radius:5px;background:#fff}
+.playbar{background:white;border-top:1px solid var(--line);padding:17px 23px;gap:20px}
+.steps{display:flex;flex:1;gap:4px;justify-content:space-between}
+.steps button{font-size:14px;white-space:nowrap;border:1px solid transparent;display:flex;align-items:center;gap:8px;justify-content:center;padding:7px 10px;line-height:1.4;color:var(--sub)}
+.steps button span{display:grid;place-items:center;height:23px;width:23px;background:#eaf0f1;border-radius:50%;font:600 13px var(--mono)}
+.steps button[aria-current=step]{background:var(--wash);color:var(--accent)}
+.steps button[aria-current=step] span{background:var(--accent);color:#fff}
+.navkeys{gap:7px}
+.navkeys button{min-width:39px;min-height:39px;line-height:1;padding:8px 10px}
+#play{background:var(--ink);border-color:var(--ink);color:#fff;font-size:13px;min-width:82px}
+.explain{display:grid;grid-template-columns:1.6fr 1fr;gap:35px;align-items:center;padding:22px 29px 25px;background:#142e3a;color:#eef6f5;min-height:172px}
+.explain .sectionno{color:#8ce1cd;font-size:12px}
+.read .explain .sectionno{color:#a3ccff}
+.explain h3{font-size:21px;line-height:1.45;margin:4px 0 8px}
+.explain p{color:#ccdbdf;font-size:14px;line-height:1.75}
+.explain aside{border-left:1px solid #45606c;padding:2px 0 2px 25px;min-width:0}
+.explain aside b{font:600 21px/1.4 var(--mono);color:#fff;display:block;margin:4px 0}
+.explain a{font-size:13px;color:#9aead8}
+.explain aside p{font-size:13px}
+section.chapter{margin-top:54px}
+.chapter>h2,.chapter>.row h2{font-size:clamp(23px,2vw,31px);letter-spacing:-.5px;line-height:1.4;margin:6px 0 12px}
+.lead{color:var(--sub);max-width:950px;font-size:15px}
+.settings{display:grid;grid-template-columns:repeat(5,1fr);gap:16px;padding:19px 24px;border-bottom:1px solid var(--line);background:#f9fbfb}
+.settings label{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:600}
+.settings select{width:100%;min-width:0;font:600 14px "Segoe UI","Microsoft YaHei",sans-serif;padding:7px}
+.results{display:grid;grid-template-columns:repeat(4,1fr);padding:24px 0 22px}
+.results div{padding:0 23px;min-width:0}
+.results div+div{border-left:1px solid var(--line)}
+.results dt{font-size:14px;color:var(--sub)}
+.results dd{font:600 clamp(24px,2.35vw,33px)/1.5 var(--mono);letter-spacing:-1px;color:var(--ink)}
+.results div:first-child dd,.results div:nth-child(2) dd{color:var(--teal)}
+#calc{margin-top:20px}
+#math{font-size:14px;color:#254d49;background:#eaf5f0;border-top:1px solid #cfe4df;padding:13px 24px}
+.zoombox{display:grid;grid-template-columns:.9fr 1.35fr;gap:36px;margin:25px 0 15px;padding:0 25px 24px}
+.zoombox h3{font-size:19px}
+.zoombox p{font-size:14px;color:var(--sub);margin:12px 0}
+#sample{margin-top:12px}
+#sample button{min-height:31px;font-size:13px;padding-inline:11px}
+.strips{border-left:1px solid var(--line);padding-left:32px;display:grid;gap:14px}
+.strip .row{font-size:13px;line-height:1.5;gap:5px}
+.strip b{font:600 13px var(--mono)}
+.track{height:21px;margin-top:5px;background:repeating-linear-gradient(to right,var(--bar) 0 calc(var(--step) - var(--gap)),white calc(var(--step) - var(--gap)) var(--step));border-radius:3px}
+#ioExample{color:var(--teal);font:600 14px/1.65 var(--mono)}
+.entry{padding:21px 0;border-bottom:1px solid var(--line);display:grid;grid-template-columns:24% 1fr;gap:24px;font-size:15px;align-items:start}
+.entry h3{font-size:17px}
+.entry p{margin-bottom:7px}.entry p:last-child{margin-bottom:0}
+.entry h3 small{display:block;margin-top:3px;font:12px/1.5 var(--mono);color:var(--sub);letter-spacing:.6px}
+.entry a,.warning a,details a,#sourceList a{font-size:13px;font-weight:550}
+.warning{border-left:4px solid #cb642d;background:#fff4e8;padding:18px 22px;margin-top:23px;border-radius:0 9px 9px 0;font-size:14px;color:#693819}
+.warning strong{font-size:16px}
+.tablewrap{margin:20px 0 0}
+table{border-collapse:collapse;width:100%;font-size:14px;text-align:left}
+th{background:#eaf0f1;color:#405763;font-size:13px}
+td,th{padding:13px 18px;vertical-align:top;border-bottom:1px solid var(--line)}
+tr:last-child td{border:0}
+td:first-child{font-weight:650;width:19%}
+td:nth-child(2){width:40.5%}
+td strong{color:var(--teal)}
+.numbers{font-size:14px;padding:13px 18px;border-top:1px solid var(--line);color:var(--sub);background:#fafbfb}
+details{padding:16px 0;border-bottom:1px solid var(--line)}
+summary{font-weight:650;font-size:16px;cursor:pointer}
+details p,details li{font-size:14px;margin-top:9px}
+details ol{padding-left:22px}
+pre{border-radius:10px;color:#e2f5f1;font:13px/1.8 var(--mono);background:#193440;padding:16px 20px;white-space:pre-wrap;overflow-wrap:anywhere}
+#sourceList{display:grid;grid-template-columns:repeat(2,1fr);gap:0 40px;margin-top:15px}
+#sourceList p{padding:12px 0;border-top:1px solid var(--line);font-size:14px}
+#sourceList b{display:block;margin-bottom:2px}
+footer{margin-top:36px;padding:20px 0 36px;border-top:1px solid var(--line);font-size:13px;color:var(--sub)}
+@media(max-width:1080px){.steps{display:grid;grid-template-columns:repeat(6,1fr);width:100%;flex-basis:100%}.playbar{gap:10px}.navkeys{margin-left:auto}.steps button{padding-inline:5px}.device b{font-size:14px}.hop span{font-size:11px}.results div{padding:0 14px}.zoombox{gap:20px}.navkeys button{min-width:44px}.zonehead small{font-size:11px}}
+@media(max-width:860px){.hero{display:block;padding:24px 0 18px}.introdata{margin-top:12px}.settings{grid-template-columns:repeat(3,1fr)}.zone .zonehead{font-size:12px;padding:10px 10px 0;gap:6px}.device small{font-size:11px}.steps{grid-template-columns:repeat(3,1fr)}.playbar{padding:12px}.results{grid-template-columns:1fr 1fr;row-gap:15px}.results div:nth-child(3){border:0}.explain{padding:20px;gap:20px;grid-template-columns:1.3fr 1fr}.explain aside{padding-left:16px}.zoombox{display:block}.strips{padding:0;border:0;margin-top:15px}.brand small,nav a:nth-child(3){display:none}.entry{grid-template-columns:1fr;gap:7px}.entry h3 small{display:inline;margin-left:10px}nav{gap:17px}}
+@media(max-width:720px){
+.inner,main,footer{width:92%}header .inner{height:58px}nav a{display:none}nav a:last-child{display:block}.hero p{font-size:14px}h1{font-size:clamp(23px,6.6vw,29px);line-height:1.35}.modes button{padding:5px 12px}.panelhead{padding:12px 14px;gap:8px}.legend{font-size:12px}.legend i{width:18px}
+.topo{padding:12px}.zones{display:flex;flex-direction:column;gap:45px}.zone{position:relative}
+.devices{padding:6px 0 10px}.device svg{width:min(64%,84px)}.device b{font-size:13px;margin-top:2px}
+.zone:last-child .devices{direction:rtl}.zone:last-child .device{direction:ltr}
+.zone:last-child .zonehead{padding:5px 0 8px 10px}.zone:last-child{display:flex;flex-direction:column-reverse}
+.zone:last-child .hop{left:-21%;transform:scaleX(-1)}.zone:last-child .hop span{transform:scaleX(-1)}
+.hop.net{width:48px;left:50%;top:calc(100% + 11px);transform-origin:0 50%;transform:rotate(90deg)}
+.hop.net span{transform:rotate(-90deg);bottom:-58px}
+.ctrl{font-size:11px;gap:5px}.ctrl .mon{font-size:10px}.ctrl .dash{width:5%}
+.steps button{font-size:12px;gap:4px;padding-inline:2px;min-height:42px}.steps button span{width:19px;height:19px;font-size:11px}
+.explain{display:block}.explain aside{margin-top:15px;padding:14px 0 0;border:0;border-top:1px solid #45606c}
+.explain h3{font-size:18px}.explain aside b{font-size:19px}.settings{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:14px}.settings label:last-child{grid-column:1/-1}
+.results div{padding:0 12px}.results dt,.results small{font-size:12px}.results dd{font-size:23px}.zoombox,#math{padding-inline:15px}.zoombox h3{font-size:17px}
+section.chapter{margin-top:36px}#sourceList{display:block}.entry h3 small{display:block;margin:4px 0 0}
+table,tbody,td,tr{display:block}thead{display:none}td:first-child{width:100%;background:#eff5f4;color:#214a51}td:nth-child(2){width:100%}td{padding:10px 14px;border:0}td[data-label]:before{content:attr(data-label);display:block;color:var(--sub);font-size:12px;font-weight:650}.panel{border-radius:12px}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.hop.on:before{animation:none;display:none}}
+@media print{.navkeys,nav,.steps,.settings,#sample,.introdata{display:none}.chapter,.entry,.panel{break-inside:avoid}.explain{background:white;color:var(--ink)}.explain *{color:var(--ink)!important}body{background:white}details> *{display:block}}
+</style>
+</head>
+<body id="top">
+<header><div class="inner">
+<a class="brand" href="#top"><svg width="33" height="34" viewBox="0 0 36 36" aria-hidden="true"><path d="M2 22 18 31 34 22V28L18 36 2 28Z" fill="#193b4a"/><path d="M2 13 18 22 34 13V19L18 28 2 19Z" fill="#038479"/><path d="M2 9 18 0 34 9 18 18Z" fill="#35b8a0"/><path d="M11 9 18 5 25 9 18 13Z" fill="white"/></svg>Mooncake NoF <small>传输图解</small></a>
+<nav><a href="#route">读写路径</a><a href="#sizes">粒度计算</a><a href="#trace">源码与验证</a><a href="https://github.com/dentalchow/mooncake-nof-explorer">GitHub ↗</a></nav>
+</div></header>
+<main>
+<div class="hero">
+<div><div class="kicker">MOONCAKE STORE &nbsp; / &nbsp; NVMe OVER RDMA</div>
+<h1><span id="amount">500 MB</span> KV Cache <em>的往返路径</em></h1>
+<p id="promise">从加速卡 HBM 出发，经两端主机内存写入远端 NVMe SSD，再读回 HBM。</p></div>
+<div class="introdata"><div class="modes" id="units" role="group" aria-label="容量单位"><button aria-pressed="true">MB</button><button aria-pressed="false">MiB</button></div></div>
+</div>
+<section class="panel" id="route" aria-label="写入和回读交互图">
+<div class="row panelhead">
+<div class="modes" id="direction" role="group" aria-label="传输方向"><button aria-pressed="true">写入 &nbsp;→</button><button aria-pressed="false">←&nbsp; 回读</button></div>
+<div class="legend"><span><i></i>数据流向</span><span><i class="rpc"></i>元数据 RPC</span></div>
+</div>
+<figure class="topo">
+<div class="zones" id="zones"></div>
+<figcaption class="ctrl"><span class="mon">Store Client</span><span class="dash"></span><span id="control"></span><span class="dash"></span><span class="mon">Master</span></figcaption>
+</figure>
+<div class="playbar">
+<div class="steps" id="steps" role="group" aria-label="选择步骤"></div>
+<div class="navkeys">
+<button id="prev" aria-label="上一步">←</button><button id="play">▶ 逐步播放</button><button id="next" aria-label="下一步">→</button>
+</div>
+</div>
+<div class="explain" aria-live="polite" aria-atomic="true">
+<div><div class="sectionno" id="idx"></div><h3 id="stepTitle"></h3><p id="stepBody"></p></div>
+<aside><span class="sectionno" id="tag"></span><b id="stepUnit"></b><p id="stepFact"></p><div id="stepRef"></div></aside>
+</div>
+</section>
+<p class="note" style="margin-top:12px">图中按单次 I/O 的依赖顺序讲解，实际请求可并行。采用离散加速卡、PCIe、RoCEv2、两端主机缓冲和 SPDK 软件 Target。图中的 DDR 表示主机内存地址空间，硬件缓存可能吸收部分访问。</p>
+<section class="chapter" id="sizes">
+<div class="sectionno">01 &nbsp; / &nbsp; GRANULARITY</div>
+<div class="row"><h2>同一份数据，四种计数</h2><button id="reset">恢复示例</button></div>
+<p class="lead">选择参数，看一次完整写入或一次完整回读会产生多少次提交、多少条命令和多少个数据包。这里按源码规则计算，未采集设备流量。</p>
+<div class="panel" id="calc">
+<div class="settings">
+<label>Store 对象布局<select id="layout"><option value="0">单个大 key</option><option value="65536">每 64 KiB 一键</option></select></label>
+<label>NoF 提交上限<select id="chunk"><option>64 KiB</option><option selected>128 KiB</option><option>256 KiB</option></select></label>
+<label>前端命令上限<select id="limit"><option>64 KiB</option><option selected>128 KiB</option></select></label>
+<label>RDMA 路径 MTU<select id="mtu"><option value="1024">1,024 B</option><option value="2048">2,048 B</option><option value="4096" selected>4,096 B</option></select></label>
+<label>命名空间逻辑块<select id="lba"><option value="512">512 B</option><option value="4096" selected>4 KiB</option></select></label>
+</div>
+<dl class="results" aria-live="polite">
+<div><dt>Mooncake 提交次数</dt><dd id="submits"></dd><small id="subnote"></small></div>
+<div><dt>NVMe-oF 读写命令数</dt><dd id="cmds"></dd><small id="cmdnote"></small></div>
+<div><dt>RDMA 数据包数</dt><dd id="packets"></dd><small id="pktnote"></small></div>
+<div><dt>SSD 逻辑块数</dt><dd id="blocks"></dd><small id="blknote"></small></div>
+</dl>
+<p id="math"></p>
+<div class="zoombox">
+<div><h3>放大一条 NVMe-oF 命令</h3>
+<div class="modes" id="sample" role="group" aria-label="选择命令"><button aria-pressed="true">第一条</button><button aria-pressed="false">最后一条</button></div>
+<p id="ioExample"></p><p id="visualNote"></p>
+<small>各行代表同一段字节在不同层的划分，按行独立缩放。PCIe 图按每个端点 MPS 256 B、MRRS 512 B 的理想满载示例。</small>
+</div>
+<div class="strips" id="strips"></div>
+</div></div>
+<div class="entry"><h3>对齐与空间预留<small>PAYLOAD / ALLOCATION</small></h3><div id="capacity"></div></div>
+<div class="entry"><h3>一次请求如何拆分<small>SLICE / RUN / SUB-I/O</small></h3><div>
+<p>同一 key 按输入顺序合并首尾地址相接的 Slice，形成连续段（run）。每个 run 启动一个 NofTask；不同 run 在远端按长度依次紧排。SPDK 后端在这个版本报告 <code>supports_sgl=false</code>，逐段检查首址、长度和远端起始偏移的块对齐。这里的能力位描述 Mooncake 接口，线上 NVMe/RDMA 仍可使用 keyed SGL。</p>
+<p><strong>每次提交量取四项最小值</strong>，包括 run 剩余字节、当前可用在途额度、提交上限、离下一个 2 MiB 注册页边界的字节数。上限和额度按逻辑块向下取整，至少一块。页界按本地地址计算。比如从页内 1,984 KiB 处开始的 128 KiB 请求，即使额度充足，也要拆成两次 64 KiB。</p>
+<p><code>MC_NOF_SUBMIT_CHUNK_BYTES</code> 默认为 128 KiB。每个段句柄绑定一个 worker，读写方向分别记账。<code>MC_NOF_INFLIGHT_BYTES_LIMIT</code> 默认为 32 MiB，<code>MC_NOF_WORKERS</code> 默认为 4。32 MiB 可容纳 256 个 128 KiB 子请求，实际并发还受 qpair 队深、请求池、RDMA 读额度和目标资源限制。<span data-refs="workers split align"></span></p>
+</div></div>
+<div class="entry"><h3>计算边界<small>ASSUMPTIONS</small></h3><div>
+<p>假设第一次写入新 key，每键一个连续 run，存放在从 2 MiB 对齐地址开始的连续缓冲区。<code>replica_num=0</code>、<code>nof_replica_num=1</code>，其余副本数均为零。关闭同节点偏好和严格直传，使用 OFFSET 分配器。假定空间、租约、队列资源充分，没有失败、重试或缓存命中。</p>
+<p>示例假定在途额度足够，不会截短提交，前端只按有效命令上限拆分，后端单盘、相同逻辑块格式、无额外条带或描述符拆分。每条命令用一个非内联数据 WR，按其载荷独立向上取整计包。图中所有可选组合的最小命令均大于 4 KiB。数据包计数排除命令、READ 请求、完成、ACK、重传、协议头和中继交换机重复观测。<span data-refs="config region io"></span></p>
+</div></div>
+</section>
+<section class="chapter" id="detail">
+<div class="sectionno">02 &nbsp; / &nbsp; WRITE &amp; READ</div>
+<h2>分清命令方向和数据方向</h2>
+<p class="lead">读写都由计算节点发起 NVMe 命令。大块写入时，存储节点用 RDMA READ 拉数据；回读时，存储节点用 RDMA WRITE 将数据推回。下表每列从上往下读。</p>
+<div class="panel tablewrap">
+<table><thead><tr><th>执行阶段</th><th>写入远端 SSD →</th><th>回读至 HBM ←</th></tr></thead>
+<tbody>
+<tr><td>① 准备数据与地址</td><td>推理框架确认 KV 计算完成，按 token 块、层或 rank 收集数据。加速卡复制引擎把有效字节 DMA 写到本地页锁定缓冲区。等待 D2H 完成，再由上层补齐尾部。</td><td>应用准备已注册、容量足够的本地目的缓冲区。Client 通过 Query 查询副本，检查租约，选择状态为 COMPLETE 的 NoF 副本。不存在、已淘汰或已过期时要处理未命中。</td></tr>
+<tr><td>② 获取位置与拆分</td><td>Client 执行 PutStart，Master 按每键总长度预留连续范围，返回端点、偏移和大小。此时副本仍在写入。<strong>Master 不转发 KV 字节。</strong></td><td>客户端由副本描述符恢复远端位置。必须读回包含填充在内的对象，并让接收区在 DMA 完成前保持有效。写入与回读都通过 submitNofOperation 拆分。</td></tr>
+<tr><td>③ 跨网发出命令</td><td>SPDK 将 NVMe Write 命令经 RDMA SEND 发送给远端，keyed SGL 告诉对端可读取的地址、长度和 rkey。目标 RNIC 随后发送 <strong>RDMA READ 请求</strong>。</td><td>SPDK 发送 NVMe Read 命令，描述客户端可写入的缓冲区。Target 准备自己的数据缓冲区，先向后端块设备提交读请求。</td></tr>
+<tr><td>④ 数据的第一段</td><td>本地 RNIC 通过 PCIe MRd 读主机内存，收到 CplD，生成 READ Response 数据包。目标 RNIC 通过 PCIe MWr 将数据放入目标内存，可边收边写。</td><td>目标端 SPDK 为 SSD 建立读命令及 PRP/SGL，更新队列门铃。SSD 控制器取出命令，取得数据，经 PCIe MWr 将其 DMA 写入目标主机内存，报告后端完成。</td></tr>
+<tr><td>⑤ 数据的第二段</td><td>Target 收到 RDMA 读完成才提交该笔 bdev 写。SPDK 在本地 NVMe 提交队列中放入写命令并更新门铃。SSD 用 MRd/CplD 从目标内存取数据，随后报告后端完成。</td><td>目标 RNIC 通过 MRd/CplD 取出缓冲数据，发起 <strong>RDMA WRITE</strong>。本地 RNIC 用 PCIe MWr 写入计算节点内存。两端 DMA 可共享各自已注册的缓冲区。</td></tr>
+<tr><td>⑥ 完成与交接</td><td>Target 回送 NVMe 完成响应。客户端轮询完成队列，汇总子任务结果。纯 NoF 写成功后调用 PutEnd 发布该键；传输失败走 PutRevoke，遇到提交状态未知需单独核对。</td><td>Target 在数据写回之后按序发出完成响应。Client 汇总完成，核验可选校验和与租约。应用取出有效字节并 H2D，待设备事件完成后才让推理计算使用。</td></tr>
+</tbody></table>
+<div class="numbers">NVMe 命令结构通常为 64 B，完成项为 16 B；单条命令可描述更大的数据区。远端 PCIe 内存队列和跨网 NVMe-oF 胶囊属于两个接口。<span data-refs="put get direction rdmaState bdev queue"></span></div>
+</div>
+<div class="entry"><h3>HBM 到 DDR<small>ACCELERATOR DMA</small></h3><div>
+<p>以独立 PCIe GPU 为例，路径经过 HBM 控制器、卡内互连、复制引擎、PCIe 端点、可选 PCIe 交换机、CPU 根复合体和主机内存子系统。DDR 通道位于内存控制器之后。跨 NUMA 时可能再经过 CPU 间互连。此处假设 CPU 与加速卡间使用 PCIe；有 NVLink-C2C 等一致性互连的平台要按实际拓扑改图。</p>
+<p>本例由上层调用 <code>cudaMemcpyAsync</code>，传入有效字节数，并用 stream 事件确认完成。回读则反向执行。页锁定满足异步复制要求，供 SPDK/RNIC 访问还需适当的 DMA 映射和内存注册。若无法共用同一缓冲区，可能多一次主机拷贝。昇腾场景可对照 <code>aclrtMemcpyAsync</code> 和实际 Host 链路，不能仅靠 HBM 推断 HCCS。</p>
+<p>此处把加速卡搬运作为调用方显式步骤。GPU 直通、GDS、DPU 卸载、NVMe/TCP、本地文件卸载、Store-RS 和 Transfer Engine 的 cuFile 路径均需要单独分析。<span data-refs="cuda cann gds guide"></span></p>
+</div></div>
+<div class="entry"><h3>PCIe 包与网络包<small>TLP / WR / PMTU</small></h3><div>
+<p>PCIe MWr 是带数据的写请求。MRd 是不携带返回数据的读请求，返回数据由一条或多条 CplD 携带。MPS 限制单条数据 TLP 的载荷，MRRS 限制一次读请求的字节数。请求不能跨 4 KiB 地址边界，完成边界、地址对齐、各端设备策略也会改变数量。</p>
+<p id="tlpText"></p>
+<p>RoCEv2 按 RDMA 队列对的路径 MTU 分段，使用 UDP/IP 封装，另有链路层和 RDMA 头、校验等开销。以太网 MTU 9,000 B 不等于每包有 9,000 B KV。网络按 WR、PCIe 按本地事务、SSD 按逻辑块独立计数。<span data-refs="pcie pcie2 mtu mtu2"></span></p>
+</div></div>
+<div class="entry"><h3>一个包到底多长<small>RoCEv2 / RC / IPv4</small></h3><div>
+<p>下面拆开一条多包 RDMA 消息的<strong>满载中间帧</strong>。按无 VLAN、无隧道、无 IPv4 选项、无额外数据填充计算。图中字段按功能排布，数字单位均为 B。</p>
+<div id="frameBar" class="wirebar"></div><p id="frames"></p>
+<p>抓包时网卡常剥离 4 B FCS。以上帧长从目的 MAC 到 FCS 为止，不含前导码、帧起始定界符和帧间隙。末包数据不足一个 MTU 时只计实际载荷。<span data-refs="frameR frameW headers"></span></p>
+</div></div>
+<div class="entry"><h3>SSD 真正写多大<small>SLBA / NLB / NAND</small></h3><div>
+<p id="diskText"></p>
+<p>SPDK Target 按 <code>io_unit_size</code> 从主机内存池取缓冲区，交给 bdev，必要时可用多个 iovec 描述一笔 I/O。后端物理盘控制器还有自己的 MDTS、映射能力和条带限制。例如一条 128 KiB 前端命令，在后端有效上限 64 KiB 时可再分成两条。MDTS 非零时以最小内存页大小乘 2<sup>MDTS</sup> 表示字节上限，零表示此字段未设限。</p>
+<p>SSD 固件通过 FTL 将逻辑地址映射至闪存，还可能合并、缓存、垃圾回收和产生写放大。仅凭 LBA 数无法推算 NAND 页大小、编程次数、擦除块或实际介质写入量。<span data-refs="spdkLba mdts bdev buffers"></span></p>
+</div></div>
+<div class="entry"><h3>什么时候算写完<small>COMPLETION / DURABILITY</small></h3><div>
+<p>一次 RDMA 完成只说明该阶段结束。后端 SSD 返回完成、客户端收到 NVMe-oF 响应、Master 让对象可读，是三个后续事件。这个版本的 SPDK 写调用传入 <code>io_flags=0</code>，该调用未指定 FUA。不能据此证明数据已经写进 NAND 或掉电后还能恢复。</p>
+<p>要评估持久性，还需核查易失写缓存、断电保护、Flush/FUA 语义、Target 后端以及 Master 元数据恢复。NoF 仍是可淘汰的缓存。多键布局要由应用管理全部键和原始长度，单键提交不保证整组原子可见。<span data-refs="io finish cache"></span></p>
+</div></div>
+</section>
+<section class="chapter" id="trace">
+<div class="sectionno">03 &nbsp; / &nbsp; SOURCE CHECK</div>
+<h2>如何在自己的机器上核实</h2>
+<p class="lead">源码基线为 Mooncake C++ Store 的 <a href="https://github.com/kvcache-ai/Mooncake/tree/c8224ef280c25f886dea9989af1cf3a10bc77593">c8224ef</a>，配套分析 SPDK <a href="https://github.com/spdk/spdk/tree/v23.01.1">v23.01.1</a>。换版本时，先确认进程实际链接的库和实际启动参数。</p>
+<div class="warning"><strong>部署脚本里的两个参数名容易读反</strong>
+<p>这个版本的 Mooncake 脚本把名为 max_io_size 的 4096 传给 -c，把 in_capsule_data_size 的 131072 传给 -i。SPDK 的 rpc.py 将 -c 解释为胶囊内数据上限、-i 解释为最大 I/O。按脚本生成的 <b class="mono">-c 4096 -i 131072 -u 131072</b>，三者依次为 4 KiB、128 KiB、128 KiB。表单中的前端上限可以模拟其他配置。</p>
+<p>小写入满足协商阈值、ICDOFF 等条件时，可随命令胶囊发送，省去单独的 RDMA READ。切勿按包装脚本的参数名推算。<span data-refs="wrapper wrapper2 rpc icd"></span></p></div>
+<details open><summary>从硬件拓扑到目标端配置</summary>
+<pre># 计算节点和存储节点分别查 PCIe 层级、各设备实际协商值
+lspci -tv
+lspci -vv -s &lt;BDF&gt;
+numactl --hardware
+ibv_devinfo -v
+# NVIDIA 节点可另查 nvidia-smi topo -m
+
+# 在运行 SPDK Target 的存储节点，连接对应的 RPC socket
+scripts/rpc.py nvmf_get_transports
+scripts/rpc.py nvmf_get_subsystems
+scripts/rpc.py bdev_get_bdevs
+scripts/rpc.py bdev_nvme_get_controllers</pre>
+<p>核对 PCIe 的 DevCtl、MaxPayload、MaxReadReq、LnkSta 和 NUMA 归属。端口 active_mtu 只是线索，另查活动 QP 的 path_mtu 或通过网络镜像实测。查目标端 max_io_size、in_capsule_data_size、io_unit_size、max_queue_depth，并从子系统的 NSID 找到 bdev 的 block_size。SPDK 用户态接管的盘可能不出现在本机 Linux 块层。</p>
+</details>
+<details><summary>怎样测每一层的真实分布</summary>
+<ol>
+<li>先固定一个新键和单个 NoF 副本。在设备 profiler 检查 D2H/H2D 次数、每次 bytes 和完成事件。记录框架的 key 数、Slice 长度、地址对齐余数，避免把 token 块数当成 I/O 数。</li>
+<li>在 worker 调用 SubmitIO 处按 op、submit_bytes 和状态计数。对比成功完成的直方图与逻辑长度。启动前设置 <code>MC_NOF_DEBUG</code> 前请先核对实际版本支持的环境变量；QoS 日志只反映队列状态。</li>
+<li>在 SPDK 发起端与 Target 侧分别采集可用 trace 点，按 qpair、CID、时间窗、SLBA 和 NLB 匹配。CID 会复用，后端也会重新分配。对比前端和 bdev、物理 NVMe 队列的请求长度与完成状态。</li>
+<li>用交换机镜像或支持 RoCE 的抓包工具，按 QP、方向、opcode、PSN 区分 READ Response、WRITE、控制报文和重传。普通内核抓包可能看不到旁路流量。精确 PCIe TLP 分布需要总线分析仪或有对应计数能力的硬件。</li>
+<li>分别核对读写载荷总和和应用校验结果，跨层不要累加成“总包数”。确认掉电语义要另查 SSD 的 VWC、PLP 和后端缓存策略。使用隔离测试数据，避免采集真实 KV 内容或公开内存凭据。</li>
+</ol></details>
+<details><summary>跟踪 C++ Store 的函数入口</summary>
+<pre>Put → PutStart → WriteMemoryAndNofReplicas → SubmitSingleTransfer
+    → submitNofOperation → CoalesceAdjacentSlices → NofTask
+    → workerThread → SubmitIO → spdk_nvme_ns_cmd_write
+    → PollCompletion → nof_io_complete → 汇总 → PutEnd / PutRevoke
+
+Get → Query → GetReplicaList → 选 COMPLETE 副本
+    → TransferRead → TransferData → SubmitSingleTransfer
+    → submitNofOperation → workerThread → SubmitIO
+    → spdk_nvme_ns_cmd_read → 轮询完成 → 校验与租约检查 → H2D</pre>
+<p>以上以普通单键接口为准。若上层用批量 API、分片协议、额外 CPU 暂存、已有同名对象或内存副本命中，执行路径和次数都会变化。</p>
+</details>
+<div id="sourceList"></div>
+</section>
+</main>
+<footer class="row"><span>Mooncake NoF 图解 &nbsp; · &nbsp; 独立技术笔记 &nbsp; · &nbsp; MIT</span><a href="#top">回到顶部 ↑</a></footer>
+<noscript>请启用 JavaScript 查看拓扑图和逐层计算。</noscript>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const fmt = x => x.toLocaleString('en-US');
+const K=1024, M=K*K;
+const bytes = n => n%M===0 ? fmt(n/M)+' MiB' : n%K===0 ? fmt(n/K)+' KiB' : fmt(n)+' B';
+const mc='https://github.com/kvcache-ai/Mooncake/blob/c8224ef280c25f886dea9989af1cf3a10bc77593/';
+const store=mc+'mooncake-store/', src=store+'src/', trans=src+'transfer_task.cpp#L', client=src+'client_service.cpp#L';
+const sp='https://github.com/spdk/spdk/blob/v23.01.1/', nv=sp+'lib/nvme/', nf=sp+'lib/nvmf/';
+const linux='https://github.com/torvalds/linux/blob/v6.12/drivers/infiniband/sw/rxe/';
+const refs={
+  frameW:['WRITE 各包头',linux+'rxe_opcode.c#L185-L216'],
+  frameR:['READ 响应各包头',linux+'rxe_opcode.c#L272-L304'],
+  headers:['头字段定义',linux+'rxe_hdr.h#L61-L72'],
+  guide:['NoF 部署与注册',mc+'docs/source/deployment/ssd/nvmf-ssd-deployment-guide.md#L281-L320'],
+  deps:['SPDK 版本',mc+'dependencies.sh#L486-L488'],
+  config:['副本参数',store+'include/replica.h#L123-L140'],
+  region:['NoF 空间分配',src+'master_service.cpp#L5629-L5656'],
+  put:['PutStart',client+'2413-L2463'],
+  send:['写入副本',client+'6203-L6223'],
+  finish:['提交与撤销',client+'2607-L2635'],
+  get:['Get 与租约',client+'1837-L1923'],
+  get2:['按键查询',client+'1564-L1571'],
+  defaults:['默认值',store+'include/transfer_task.h#L505-L515'],
+  workers:['worker 绑定',trans+'396-L431'],
+  split:['子请求截断',trans+'565-L650'],
+  align:['合并与对齐',trans+'2038-L2186'],
+  sgl:['SPDK 能力位',src+'nof/spdk_initiator.cpp#L831-L841'],
+  io:['扇区与命令',src+'nof/spdk_initiator.cpp#L421-L468'],
+  cap:['CacheLib 限制',src+'master_service.cpp#L5970-L5977'],
+  slab:['Slab 大小',store+'include/cachelib_memory_allocator/Slab.h#L82-L88'],
+  maxslice:['单键上限',store+'include/types.h#L557-L559'],
+  offset:['OFFSET 分档',src+'offset_allocator.cpp#L56-L89'],
+  reserve:['预留算法',src+'offset_allocator.cpp#L255-L266'],
+  length:['描述符长度',src+'allocator.cpp#L545-L569'],
+  wrapper:['包装参数',mc+'python/mooncake/spdk_tgt_create.py#L25-L47'],
+  wrapper2:['RPC 拼接',mc+'python/mooncake/spdk_tgt_create.py#L373-L392'],
+  rpc:['短选项含义',sp+'scripts/rpc.py#L2324-L2336'],
+  icd:['胶囊内写入',nv+'nvme_rdma.c#L1778-L1804'],
+  spdkLba:['NLB 编码',nv+'nvme_ns_cmd.c#L152-L171'],
+  mdts:['MDTS',nv+'nvme_ctrlr.c#L1927-L1938'],
+  msplit:['命令拆分',nv+'nvme_ns_cmd.c#L421-L450'],
+  direction:['RDMA 方向',nf+'rdma.c#L1309-L1323'],
+  rdmaState:['Target 状态机',nf+'rdma.c#L2118-L2286'],
+  bdev:['bdev 读写',nf+'ctrlr_bdev.c#L278-L353'],
+  buffers:['iovec 分配',nf+'transport.c#L702-L752'],
+  target:['Target 设计','https://spdk.io/doc/nvmf_tgt_pg.html'],
+  queue:['NVMe 队列与 DMA','https://spdk.io/doc/nvme_spec.html'],
+  cuda:['CUDA 传输','https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#data-transfer-between-host-and-device'],
+  cann:['昇腾 CANN','https://www.hiascend.com/document/detail/zh/canncommercial/601/inferapplicationdev/aclpythondevg/aclpythondevg_01_0110.html'],
+  gds:['GDS 路径','https://docs.nvidia.com/gpudirect-storage/design-guide/gpudirect-storage-benefits.html'],
+  pcie:['PCIe 请求','https://docs.amd.com/r/en-US/pg194-axi-bridge-pcie-gen3/AXI-Transactions-for-PCIe'],
+  pcie2:['4 KiB 边界','https://docs.amd.com/r/en-US/axi_pcie/Max-Payload-Size-for-PCIe-Max-Read-Request-Size-or-4K-Page-Violated?contentId=PjLGlFo7OAvOJ6fP8UEwCg'],
+  mtu:['WRITE 分包示例',linux+'rxe_req.c#L736-L757'],
+  mtu2:['READ 响应分包',linux+'rxe_resp.c#L896-L925'],
+  cache:['写缓存与 FUA','https://docs.kernel.org/block/writeback_cache_control.html'],
+  nand:['闪存与写放大','https://www.solidigm.com/products/technology/ssd-vs-hdd-which-is-best-for-you.html']
+};
+function links(ids){return ids.split(' ').map(k=>'<a href="'+refs[k][1]+'" target="_blank" rel="noopener noreferrer">'+refs[k][0]+' ↗</a>').join(' &nbsp; ')}
+document.querySelectorAll('[data-refs]').forEach(el=>el.innerHTML=links(el.dataset.refs));
+$('sourceList').innerHTML=[
+['Mooncake · 部署与引擎','guide deps wrapper rpc'],
+['对象生命周期','put send finish get2 get'],
+['提交粒度与对齐','defaults split align sgl'],
+['空间分配与对象限制','offset reserve length cap slab maxslice'],
+['SPDK · 前端命令','io spdkLba mdts msplit icd'],
+['SPDK · 目标端与物理盘','target direction buffers bdev queue'],
+['加速卡与总线','cuda cann gds pcie pcie2'],
+['网络与持久性','mtu mtu2 cache nand']
+].map(([t,r])=>'<p><b>'+t+'</b>'+links(r)+'</p>').join('');
+
+// Draw hardware as projected prisms. All geometry is local to this file.
+function hardware(kind,reverse){
+  let art='';
+  const pos=(x,y,z)=>[60+(x-y)*.91,78-(x+y)*.45-z];
+  function poly(points,fill,stroke='#193d49',w=.9){
+    art+='<polygon fill="'+fill+'" stroke="'+stroke+'" stroke-width="'+w+'" stroke-linejoin="round" points="'+points.map(p=>pos(...p).join(',')).join(' ')+'"/>';
+  }
+  function box(x,y,z,w,d,h,c){
+    const [top,left,right]=c;
+    poly([[x,y,z],[x+w,y,z],[x+w,y,z+h],[x,y,z+h]],right);
+    poly([[x,y,z],[x,y+d,z],[x,y+d,z+h],[x,y,z+h]],left);
+    poly([[x,y,z+h],[x+w,y,z+h],[x+w,y+d,z+h],[x,y+d,z+h]],top);
+  }
+  const base=['#368678','#155653','#23675f'],steel=['#ecf5f5','#94b3bd','#bed4d9'],chip=['#344d5f','#112830','#23384a'],cyan=['#80e0c0','#1c947d','#48b59b'],gold=['#ffc267','#ca792e','#ffae47'];
+  if(kind===0){
+    box(3,3,-5,54,54,5,chip);box(3,3,0,54,54,4,base);box(7,7,4,46,46,2,steel);
+    box(18,14,6,24,32,6,chip);box(20,16,12,20,28,1,cyan);
+    for(let i of [8,43])for(let j of [11,25,39]){box(i,j,6,9,10,5,chip);box(i,j,11,9,10,1,cyan)}
+    for(let i=6;i<55;i+=4){box(i,2,-1,2,2,3,gold);box(2,i,-1,2,2,3,gold)}
+    for(let i=0;i<4;i++)box(22+i*4.3,18,13,3,24,.5,base);
+  }else if(kind===1){
+    box(0,7,-5,60,46,4,chip);box(0,7,-1,60,46,2,steel);
+    for(let y of [40,26,12]){
+      box(0,y-2,1,60,8,4,chip);box(2,y,5,56,3,25,base);
+      for(let j=0;j<6;j++)box(5+j*8.7,y-1.8,12,6.5,2,13,chip);
+      for(let j=4;j<=55;j+=3)box(j,y-.5,6,1.5,1,3,gold);
+      box(0,y-1,3,3.5,6,8,steel);box(56.5,y-1,3,3.5,6,8,steel);
+    }
+  }else if(kind===2){
+    box(2,8,-4,60,40,4,base);
+    for(let i=10;i<43;i+=2.8)box(0,i,-4,3,1.8,3,gold);
+    box(13,14,0,30,25,3,chip);
+    for(let i=14;i<43;i+=4)box(i,15,3,2.7,23,8,steel);
+    box(48,5,-6,3,47,24,steel);
+    for(let i of [9,30]){
+      box(48,i,1,17,17,13,steel);box(53,i-.1,3,10,1,8,chip);
+      box(55,i-1,5,6,1,3,cyan);box(52,i+3,14,9,10,1,chip);
+    }
+    for(let j=0;j<4;j++)box(13+j*7,41,0,5,4,2,chip);
+  }else{
+    box(-2,10,-6,67,42,10,chip);box(-2,10,4,67,42,5,steel);
+    box(2,13,9,58,36,1,chip);box(5,16,10,39,30,1,steel);
+    box(5,16,11,8,30,1,cyan);
+    for(let i=0;i<8;i++)box(17+i*2.8,19,11,i%3===0?1.5:.5,11,.25,chip);
+    box(17,34,11,22,3,.3,chip);box(17,40,11,13,2,.3,base);
+    for(let i=0;i<4;i++)box(48+i*3.3,16,10,1,30,2,steel);
+    box(-3,14,-4,2,32,5,chip);for(let j=16;j<44;j+=2.6)box(-4,j,-3,1.5,1,3,gold);
+    box(3,9,-3,6,2,2,cyan);
+  }
+  return '<svg viewBox="0 0 120 92" aria-hidden="true"><g transform="'+(reverse?'translate(120,4) scale(-1,1)':'translate(0,4)')+'">'+art+'</g></svg>';
+}
+const deviceNames=[['加速卡 HBM','KV Cache',0],['本地 DDR','注册缓冲区',1],['本地 RNIC','RDMA 网卡',2],['远端 RNIC','RDMA 网卡',2],['远端 DDR','SPDK 缓冲池',1],['NVMe SSD','命名空间',3]];
+$('zones').innerHTML=['计算节点','存储节点'].map((name,z)=>{
+  const devices=deviceNames.slice(3*z,3*z+3).map(([title,sub,kind],j)=>{
+    const i=3*z+j;
+    const hop=i<5?'<div id="hop'+i+'" class="hop'+(i===2?' net':'')+'"><span>'+(i===2?'RoCEv2':'PCIe')+'</span></div>':'';
+    return '<div class="device" id="dev'+i+'">'+hardware(kind,i===3)+'<b>'+title+'</b><small>'+sub+'</small>'+hop+'</div>';
+  }).join('');
+  return '<div class="zone"><div class="zonehead"><span class="zid">'+(z?'B':'A')+'</span>'+name+'<small>'+(z?'SPDK Target':'SPDK Initiator')+'</small></div><div class="devices">'+devices+'</div></div>';
+}).join('');
+// A 1 TiB namespace gives a 512-byte scaling quantum for OFFSET.
+// Each key is a contiguous run. These sizes release full chunks of credit.
+function calculate({binary,layout,chunk,limit,mtu,lba}){
+  const raw=500*(binary?M:1000000), size=Math.ceil(raw/lba)*lba;
+  let reserve=0, keys=0, submits=0, cmds=0, packets=0, first, last;
+  const dist=new Map(), ioDist=new Map();
+  const inc=(m,n)=>m.set(n,(m.get(n)||0)+1);
+  for(let start=0;start<size;){
+    const len=Math.min(layout||size,size-start);
+    keys++;
+    const q=Math.ceil(len/512), bin=2**Math.max(0,Math.floor(Math.log2(q))-3);
+    reserve+=Math.ceil(q/bin)*bin*512;
+    for(let used=0;used<len;){
+      const page=2*M-(start+used)%(2*M);
+      const n=Math.min(chunk,page,len-used,32*M);
+      inc(dist,n);submits++;
+      for(let done=0;done<n;){
+        const io=Math.min(limit,n-done);
+        last={io,key:keys,offset:used+done,number:++cmds};
+        if(!first)first=last;
+        inc(ioDist,io);packets+=Math.ceil(io/mtu);
+        done+=io;
+      }
+      used+=n;
+    }
+    start+=len;
+  }
+  return {raw,size,keys,reserve,submits,cmds,packets,first,last,blocks:size/lba,dist,ioDist,chunk,limit,mtu,lba,binary,layout};
+}
+const describe=m=>[...m].map(([n,c])=>fmt(c)+' × '+bytes(n)).join(' + ');
+const put=(id,s)=>$(id).textContent=s;
+let binary=false,read=false,tail=false,step=0,timer=null,r;
+function draw(){
+  r=calculate({binary,layout:+$('layout').value,chunk:parseInt($('chunk').value)*K,limit:parseInt($('limit').value)*K,mtu:+$('mtu').value,lba:+$('lba').value});
+  const t=binary?'500 MiB':'500 MB', padding=r.size-r.raw, typical=r.first.io;
+  put('amount',t);
+  put('promise','从 HBM 到远端 NVMe SSD，单程提交 '+fmt(r.submits)+' 次，覆盖 '+fmt(r.blocks)+' 个逻辑块。切换回读，查看谁在发起 DMA。');
+  for(const k of ['submits','cmds','packets','blocks'])put(k,fmt(r[k]));
+  put('subnote',describe(r.dist));put('cmdnote',describe(r.ioDist));
+  put('pktnote','每包载荷上限 '+fmt(r.mtu)+' B');put('blknote',bytes(r.lba)+' / LBA');
+  put('math',t+' = '+fmt(r.raw)+' B。'+(padding?'上层补 '+fmt(padding)+' B 后传输 '+fmt(r.size)+' B。':'已满足块对齐，无需填充。')+'写入再完整读回共 '+fmt(2*r.cmds)+' 条前端 I/O 命令，跨网数据载荷 '+fmt(2*r.size)+' B。');
+  $('capacity').innerHTML='<p>有效 KV 共 <strong>'+fmt(r.raw)+' B</strong>。'+(padding?'直接提交未对齐的末段将被拒绝。示例由应用补零 '+fmt(padding)+' B，并另外记录有效长度，回读后丢弃填充。':'本例有效长度已经是块大小的整数倍。')+'当前布局共 '+fmt(r.keys)+' 个 key，假定每键远端起点也正确对齐。</p>'+
+    '<p>在示例 1 TiB 命名空间、OFFSET 默认开启分档向上取整时，逐键预计预留 <strong>'+bytes(r.reserve)+'</strong>（'+fmt(r.reserve)+' B）。分配器以 512 B 为换算单位，按 3 位尾数分档。预留余量 '+fmt(r.reserve-r.size)+' B 不进入传输描述符。此数不能当作 NAND 实际占用。'+links('offset reserve length')+'</p>'+
+    '<p>若改用 CacheLib，此版本 Master 检查每键合计长度，上限为 16 MiB − 16 B。单个 500 MB 大键会超限。实际键数由推理框架的分块、并行布局和连接器决定。'+links('cap slab maxslice')+'</p>';
+  put('tlpText','以当前首条 '+bytes(typical)+' 命令对应的数据为例，每条 PCIe 数据路径在理想满载下需要 '+fmt(typical/256)+' 条 MWr，或 '+fmt(typical/512)+' 条 MRd 加至少 '+fmt(typical/256)+' 条 CplD。整个对象仅看本地 RNIC 与主机之间的一次 DMA，数据 TLP 至少 '+fmt(Math.ceil(r.size/256))+' 条。实际数量需测量。');
+  put('diskText','示例首条命令覆盖 '+typical/r.lba+' 个 '+bytes(r.lba)+' 逻辑块。起始逻辑块 SLBA = 远端字节偏移 ÷ '+fmt(r.lba)+'。SPDK 接口接收块数，NVMe 的 NLB 字段按零起算，首条 NLB = '+(typical/r.lba-1)+'。按后端无额外拆分计算，单程物理盘收到 '+fmt(r.cmds)+' 条数据命令。');
+  const middle=r.mtu+62;
+  $('frameBar').innerHTML=[['Ethernet',14],['IPv4',20],['UDP',8],['BTH',12],['KV 数据',r.mtu],['ICRC',4],['FCS',4]].map(([field,n])=>'<span class="'+(n===r.mtu?'payload':'')+'">'+field+'<b>'+fmt(n)+'</b></span>').join('');
+  put('frames','中间帧共 '+fmt(middle)+' B。写 SSD 的 READ Response 首、末包还各有 4 B AETH，满载时为 '+fmt(middle+4)+' B。回读 SSD 的普通 RDMA WRITE 首包另有 16 B RETH，满载时为 '+fmt(middle+16)+' B，末包无此扩展。');
+  zoom();renderStep();
+}
+function zoom(){
+  const s=tail?r.last:r.first, n=s.io, blocks=n/r.lba;
+  put('ioExample','I/O #'+fmt(s.number)+'  ·  '+bytes(n)+'  ·  NLB = '+(blocks-1));
+  put('visualNote','位于第 '+fmt(s.key)+' 个 key，起点为该键首 LBA + '+fmt(s.offset/r.lba)+'。覆盖 '+fmt(blocks)+' 个块，按 '+fmt(r.mtu)+' B 的路径 MTU 需要 '+fmt(Math.ceil(n/r.mtu))+' 个 RDMA 数据包。');
+  $('strips').innerHTML=[['前端命令',n,'#203c50'],['SSD 逻辑块',r.lba,'#007e73'],['RDMA 数据包',r.mtu,'#3d71b8'],['PCIe 数据 TLP',256,'#c26432']].map(([label,unit,color])=>{
+    const count=Math.ceil(n/unit), ratio=unit/n*100;
+    const gap=count===1?'0px':'min(2px,'+(ratio*.25)+'%)';
+    return '<div class="strip"><div class="row"><span>'+label+'</span><b>'+(n%unit?fmt(count-1)+' × '+bytes(unit)+' + '+bytes(n%unit):fmt(count)+' × '+bytes(unit))+'</b></div><div aria-hidden="true" class="track" style="--step:'+ratio+'%;--gap:'+gap+';--bar:'+color+'"></div></div>';
+  }).join('');
+}
+function steps(){
+  const one=r.first.io, wire=fmt(Math.ceil(one/r.mtu))+' × '+fmt(r.mtu)+' B', block=fmt(one/r.lba)+' × '+bytes(r.lba);
+  const d2h=fmt(r.raw)+' B', cmd=fmt(r.cmds)+' 条命令', batch=fmt(r.submits)+' 次提交';
+  const pad=r.size-r.raw;
+  // Label, data edges, title, body, unit heading, result, qualification, sources.
+  return !read?[
+    ['搬出 HBM',[0],'加速卡直接写入本地主机内存','等待 KV 计算完成。上层向复制引擎提交 D2H，把有效数据从 HBM 经 PCIe 写入页锁定的主机缓冲区。'+(pad?'本例再由上层补零 '+fmt(pad)+' B 满足块对齐。':'本例长度已按逻辑块对齐。'),'DEVICE → HOST',d2h,'拷贝长度由调用方决定。若 MPS 为 256 B，理想下至少 '+fmt(Math.ceil(r.raw/256))+' 条带数据的 MWr。','cuda pcie'],
+    ['申请空间',[],'Master 分配远端命名空间范围','数据准备好后，Client 发出 PutStart。Master 为每个键分配 NoF 副本，返回目标端点、字节偏移和长度。客户端合并相邻 Slice，检查每个连续段的地址与长度。','STORE / NOF',fmt(r.keys)+' 个对象','示例仅分配一个 NoF 副本。控制面交换位置与状态，数据留在注册缓冲区里。','put region align'],
+    ['提交命令',[1],'收到远端拉取请求后，本地网卡读 DDR','NoF worker 切分任务，SPDK 经 SEND 发送写命令和缓冲区描述。远端网卡发起 RDMA READ。本地 RNIC 随即通过 PCIe MRd 请求读取缓冲区，数据以 CplD 返回。','NOF → SPDK',batch,'当前提交上限 '+bytes(r.chunk)+'，受注册页边界等限制。SPDK 进一步拆分后共 '+cmd+'。','split io msplit'],
+    ['跨网传输',[2,3],'写盘时，远端网卡发起 RDMA READ','本地网卡将 READ Response 数据包发往存储节点。远端网卡重组并用 PCIe MWr 写入 Target 的主机缓冲区。这些缓冲区按请求复用，无需等完整对象到齐。','首条命令 · READ RESPONSE',wire,'数据从计算节点流向存储节点，READ 请求本身走相反方向。此处仅计有效数据分包。','direction rdmaState'],
+    ['写入 SSD',[4],'SSD 控制器从远端主机内存取数','Target 收到该笔 RDMA 读完成后，向本机 bdev 提交写请求。SSD 控制器通过 PCIe DMA 读取主机缓冲区，按 SLBA 与 NLB 更新逻辑地址范围。','首条命令 · LBA',block,'前端共有 '+cmd+'。若后端单盘没有再拆分，其命令数相同。物理闪存写入量由固件决定。','bdev queue spdkLba'],
+    ['确认可读',[],'从 SSD 完成到 Store 对象可读','后端完成后，Target 经网络返回完成响应。客户端轮询并汇总同一键的所有子请求。成功后 PutEnd 发布副本，失败则按错误路径撤销。此后才可按键正常查询。','WRITE COMPLETION','CQE → PutEnd','本路径未为每次写设置 FUA。完成响应和对象可读都不能单独证明掉电持久性。','finish io cache']
+  ]:[
+    ['定位副本',[],'按键找到可读的 NoF 副本','Client 查询 Master 的副本列表，检查租约并挑选 COMPLETE 副本。这里假定仍能命中远端 SSD，已准备足够长且按块对齐的本地注册缓冲区。','GET / QUERY',fmt(r.keys)+' 个对象','一旦对象被淘汰、租约失效或命中其他层，本次回读路径就会改变。','get2 get'],
+    ['读取 SSD',[4],'Target 先从物理盘读入远端 DDR','计算节点把 NVMe Read 命令及目的缓冲区描述发给 Target。Target 提交 bdev 读。SSD 取得数据，通过 PCIe MWr 把该笔载荷写入存储节点的主机缓冲区。','首条命令 · LBA',block,'SPDK 根据块大小将字节偏移换为 SLBA。后端成功后，数据才可由网卡推回。','io bdev queue'],
+    ['网卡取数',[3],'远端 RNIC 从本机缓冲区取数据','Target 在后端读成功后提交 RDMA WRITE。网卡按本机散布列表通过 PCIe 读请求取数据，主机将完成数据包返回给网卡。缓冲区可以与 SSD DMA 共用。','首条命令 · PCIe',fmt(one/512)+' MRd','以 MRRS 512 B 计。MPS 为 256 B 时，至少还需 '+fmt(one/256)+' 个 CplD 返回数据。','direction target'],
+    ['跨网写回',[2],'读盘时，远端网卡发起 RDMA WRITE','存储节点 RNIC 把读取的数据推向计算节点的目标地址。网络仍按路径 MTU 分段。Target 将成功响应排在数据写回之后，应用等待 NVMe 完成。','首条命令 · RDMA WRITE',wire,'总计 '+fmt(r.packets)+' 个载荷包，不含控制、重传与链路层开销。','direction rdmaState'],
+    ['接收数据',[1],'本地 RNIC 把数据放到注册内存','本地网卡用 PCIe MWr 把收到的载荷写入客户端缓冲区。客户端收齐完成响应，汇总各子任务并核验可选校验和及租约。','HOST MEMORY',fmt(r.size)+' B','应用需要容纳整个对齐后对象。只取有效字节用于后续 H2D，不能把填充当作 KV。','get io'],
+    ['恢复 HBM',[0],'复制引擎将有效 KV 放回 HBM','应用按键和张量布局还原 KV。H2D 时加速卡用 PCIe 读请求拉取主机内存数据，再写入 HBM。等待复制流的事件完成后，推理计算才能安全使用，缓冲区也才可以复用。','HOST → DEVICE',d2h,'本轮写入与回读总共传输 '+fmt(2*r.size)+' B 网络载荷，包含双向填充，不含协议开销。','cuda cann']
+  ];
+}
+function renderStep(){
+  const data=steps(), [name,edges,title,body,tag,unit,fact,ref]=data[step];
+  document.body.classList.toggle('read',read);
+  put('control',read?'Query / 副本位置':'PutStart / PutEnd');
+  $('control').style.fontWeight=edges.length?400:700;
+  put('idx',(read?'READ':'WRITE')+'   /   0'+(step+1)+' OF 06');
+  put('stepTitle',title);put('stepBody',body);put('tag',tag);
+  put('stepUnit',unit);put('stepFact',fact);$('stepRef').innerHTML=links(ref);
+  for(let i=0;i<6;i++){
+    const btn=$('steps').children[i];
+    btn.innerHTML='<span>'+(i+1)+'</span>'+data[i][0];
+    if(step===i)btn.setAttribute('aria-current','step');else btn.removeAttribute('aria-current');
+    $('dev'+i).classList.toggle('on',edges.includes(i)||edges.includes(i-1));
+    if(i<5)$('hop'+i).classList.toggle('on',edges.includes(i));
+  }
+  $('prev').disabled=step===0;$('next').disabled=step===5;
+  mark('direction',read);mark('sample',tail);mark('units',binary);
+}
+function mark(id,active){
+  [...$(id).children].forEach((btn,i)=>btn.setAttribute('aria-pressed',i===Number(active)));
+}
+function pause(){clearInterval(timer);timer=null;put('play','▶ 逐步播放')}
+function go(n){pause();step=n;renderStep()}
+for(let i=0;i<6;i++){
+  const b=document.createElement('button');b.onclick=()=>go(i);$('steps').appendChild(b);
+}
+$('prev').onclick=()=>go(Math.max(0,step-1));
+$('next').onclick=()=>go(Math.min(5,step+1));
+$('play').onclick=()=>{
+  if(timer){pause();return}
+  if(step===5)go(0);
+  put('play','Ⅱ 暂停');
+  timer=setInterval(()=>{step++;renderStep();if(step===5)pause()},5200);
+};
+document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()});
+['units','direction','sample'].forEach(id=>[...$(id).children].forEach((btn,i)=>btn.onclick=()=>{
+  pause();
+  if(id==='units')binary=!!i;
+  if(id==='direction'){read=!!i;step=0}
+  if(id==='sample')tail=!!i;
+  draw();
+}));
+document.querySelectorAll('select').forEach(s=>s.onchange=()=>{pause();draw()});
+$('reset').onclick=()=>{
+  pause();binary=false;tail=false;
+  document.querySelectorAll('select').forEach(s=>{s.selectedIndex=Math.max(0,[...s.options].findIndex(o=>o.defaultSelected))});
+  draw();
+};
+document.querySelectorAll('tbody tr').forEach(row=>{row.cells[1].dataset.label='写入 SSD →';row.cells[2].dataset.label='回读 HBM ←'});
+draw();
+</script>
+</body>
+</html>
